@@ -760,6 +760,9 @@ pub struct App {
     /// Transpose, in semitones, from the speed button's card: the pitch without the
     /// tempo (not saved: 0 each launch, like the speed).
     transpose: i32,
+    /// Like speed and transpose, reverb starts off each launch.
+    reverb_amount: u8,
+    reverb_room: crate::audio::reverb::Size,
     /// The next song starts because this one is ending: crossfade into it.
     handoff: bool,
     /// The sleep timer, when it's set (not saved).
@@ -1275,6 +1278,8 @@ impl App {
             speed: 1.0,
             keep_pitch: get("keep_pitch").is_none_or(|v| v == "1"),
             transpose: 0,
+            reverb_amount: 0,
+            reverb_room: Default::default(),
             segments: None,
             segment_skipped: f64::NEG_INFINITY,
             ab_loop: None,

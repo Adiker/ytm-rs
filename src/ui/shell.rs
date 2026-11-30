@@ -1571,13 +1571,19 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     player_bar(app, &mut bar, now);
 }
 
-/// The player bar's speed button: the speed it's at, lit (with the dot under it) when
-/// it isn't 1× (or it's transposed). Opens sliders for the speed and the transpose.
+/// The player bar's speed button, lit when a playback effect is active.
 fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, rest: f32, accent: Color32, dot_floor: f32) {
     let jam = app.jam.active();
     let changed = !jam && app.tempo_changed();
-    let resp = named(ui.interact(r, ui.scope_id().with("tempo"), Sense::click()), crate::tr!("settings-speed-pitch"))
-        .on_hover_text(crate::tr!("settings-speed-pitch"))
+    let title = crate::tr!("settings-speed-pitch");
+    let hover = if !jam && app.reverb_amount != 0 {
+        let reverb = crate::tr!("settings-reverb-amount", percent = app.reverb_amount);
+        format!("{title} · {reverb}")
+    } else {
+        title.to_owned()
+    };
+    let resp = named(ui.interact(r, ui.scope_id().with("tempo"), Sense::click()), title)
+        .on_hover_text(hover)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     if h > 0.0 {
@@ -1593,7 +1599,6 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, rest: f32, accent: Color32,
     if changed {
         ui.painter().circle_filled(pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), 2.0, accent);
     }
-    // A small card over the button: the speed and the transpose, each a slider.
     let popup = widgets::menu_popup(&resp).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
     popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         use super::pages as p;
@@ -1614,6 +1619,22 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, rest: f32, accent: Color32,
             let max = MAX_SEMITONES as f32;
             tempo_slider(ui, crate::tr!("settings-transpose"), &p::semitones(app.transpose), &mut transpose, (-max, max, 1.0), 0.0);
             app.transpose = transpose.round() as i32;
+            let mut reverb = f32::from(app.reverb_amount);
+            tempo_slider(ui, crate::tr!("settings-reverb"), &format!("{reverb:.0}%"), &mut reverb, (0.0, 100.0, 1.0), 0.0);
+            app.reverb_amount = reverb.round() as u8;
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.label(egui::RichText::new(crate::tr!("settings-reverb-room-size")).font(theme::semibold(13.5)).color(theme::text()));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(pad - 6.0);
+                for size in crate::audio::reverb::Size::ALL {
+                    if widgets::chip(ui, p::reverb_room_label(size), size == app.reverb_room).clicked() {
+                        app.reverb_room = size;
+                    }
+                }
+            });
             // Always there, so the card keeps its size while the sliders move.
             widgets::menu_divider(ui);
             let normal = !app.tempo_changed();
@@ -1622,7 +1643,7 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, rest: f32, accent: Color32,
                     ui.multiply_opacity(0.4);
                 }
                 if widgets::menu_action(ui, Some(icon::HISTORY), crate::tr!("ui-back-normal")) {
-                    (app.speed, app.transpose) = (1.0, 0);
+                    (app.speed, app.transpose, app.reverb_amount) = (1.0, 0, 0);
                 }
             });
         });

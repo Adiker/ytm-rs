@@ -4353,7 +4353,40 @@ fn settings_tempo(app: &mut App, ui: &mut Ui) {
                 step_slider(ui, &mut v, (-max, max, 1.0), Some(0.0), |v| semitones(v.round() as i32), tr!("settings-transpose"));
                 app.transpose = v.round() as i32;
             });
+            divider(ui);
+            setting_row_wide(ui, tr!("settings-reverb"), Some(tr!("settings-reverb-desc")), SLIDER_W, |ui| {
+                let mut v = f32::from(app.reverb_amount);
+                step_slider(ui, &mut v, (0.0, 100.0, 1.0), Some(0.0), |v| format!("{v:.0}%"), tr!("settings-reverb"));
+                app.reverb_amount = v.round() as u8;
+            });
+            divider(ui);
+            setting_row(ui, tr!("settings-reverb-room-size"), None, |ui| {
+                reverb_room_dropdown(ui, &mut app.reverb_room);
+            });
         });
+    });
+}
+
+pub(super) fn reverb_room_label(size: crate::audio::reverb::Size) -> &'static str {
+    use crate::audio::reverb::Size;
+    match size {
+        Size::Room => tr!("settings-reverb-room"),
+        Size::Hall => tr!("settings-reverb-hall"),
+        Size::BigHall => tr!("settings-reverb-big-hall"),
+    }
+}
+
+fn reverb_room_dropdown(ui: &mut Ui, room: &mut crate::audio::reverb::Size) {
+    let width = 122.0;
+    let btn = dropdown_button(ui, reverb_room_label(*room), width, tr!("settings-reverb-room-size"));
+    widgets::menu_popup(&btn).show(|ui| {
+        widgets::menu_body(ui, width);
+        for size in crate::audio::reverb::Size::ALL {
+            if option_row(ui, reverb_room_label(size), size == *room).clicked() {
+                *room = size;
+                ui.close();
+            }
+        }
     });
 }
 

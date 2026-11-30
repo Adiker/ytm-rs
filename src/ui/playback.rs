@@ -628,11 +628,12 @@ impl App {
         self.audio.set_speed(if normal { 1.0 } else { self.speed });
         self.audio.set_keep_pitch(self.keep_pitch);
         self.audio.set_pitch(if normal { 0 } else { self.transpose });
+        self.audio.set_reverb(if normal { 0 } else { self.reverb_amount }, self.reverb_room);
     }
 
-    /// Speed or transpose moved off normal.
+    /// An effect in the speed popup is active.
     pub(super) fn tempo_changed(&self) -> bool {
-        (self.speed - 1.0).abs() > 0.001 || self.transpose != 0
+        (self.speed - 1.0).abs() > 0.001 || self.transpose != 0 || self.reverb_amount != 0
     }
 
     pub(crate) fn set_crossfade(&mut self) {

@@ -19,6 +19,7 @@ pub use crate::stream::TrackDecoder;
 
 pub mod eq;
 pub mod limiter;
+pub mod reverb;
 pub mod spectrum;
 pub mod stereo;
 pub mod tempo;
@@ -167,7 +168,9 @@ pub struct AudioStatus {
     skip_silence: AtomicBool,
     /// The equalizer's settings, applied to everything on its way to the device.
     eq: Arc<eq::EqParams>,
-    /// Crossfeed, mono and balance, after the equalizer.
+    /// The room on everything going to the listener.
+    reverb: Arc<reverb::Params>,
+    /// Crossfeed, mono and balance, after the equalizer and reverb.
     stereo: Arc<stereo::StereoParams>,
     /// Playback speed, applied to each song as it plays.
     speed: Arc<tempo::Speed>,
@@ -283,6 +286,7 @@ impl AudioStatus {
     fn silence(&self) {
         self.faded.store(1f32.to_bits(), Ordering::Relaxed);
         self.silenced.fetch_add(1, Ordering::Relaxed);
+        self.reverb.reset();
     }
 }
 
@@ -551,6 +555,9 @@ impl<S: rodio::Source> rodio::Source for Meter<S> {
         let n = pad + if self.pause > 0.0 { self.samples(SEEK_FADE_MS) as usize / ch * ch } else { 0 };
         let old: Vec<f32> = std::iter::from_fn(|| self.raw()).take(n).collect();
         let done = self.inner.try_seek(pos);
+        if done.is_ok() {
+            self.status.reverb.reset();
+        }
         let from = if done.is_ok() { pad.min(old.len()) } else { old.len() };
         self.tail = (!old.is_empty()).then_some(SeekTail { old, at: 0, from });
         done
@@ -667,6 +674,11 @@ impl AudioHandle {
     /// Transpose, in semitones, without changing the tempo. Takes effect at once.
     pub fn set_pitch(&self, semitones: i32) {
         self.status.speed.set_pitch(semitones);
+    }
+
+    /// How much room to add to the output, in percent.
+    pub fn set_reverb(&self, amount: u8, room: reverb::Size) {
+        self.status.reverb.set(amount, room);
     }
 }
 
@@ -1638,6 +1650,8 @@ struct Bridge {
     /// Here, after the mixer, so one equalizer covers both songs in a crossfade and a
     /// new song or a seek doesn't restart it.
     eq: eq::Eq,
+    /// Before stereo so mono and balance also cover the reflections.
+    reverb: reverb::Reverb,
     /// None on a mono device.
     stereo: Option<stereo::Stereo>,
     /// Last, after the volume, so it only acts on what would really clip.
@@ -1649,9 +1663,10 @@ impl Bridge {
         let channels = rodio::Source::channels(&source).get();
         let rate = rodio::Source::sample_rate(&source).get();
         let eq = eq::Eq::new(status.eq.clone(), rate, channels);
+        let reverb = reverb::Reverb::new(status.reverb.clone(), rate);
         let stereo = stereo.then(|| stereo::Stereo::new(status.stereo.clone(), rate));
         let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels);
-        Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, eq, stereo, limiter }
+        Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, eq, reverb, stereo, limiter }
     }
 }
 
@@ -1664,6 +1679,7 @@ impl Iterator for Bridge {
             for (c, s) in self.frame.iter_mut().enumerate() {
                 *s = self.eq.process(self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0), c);
             }
+            self.reverb.process(&mut self.frame);
             if let Some(st) = &mut self.stereo {
                 st.process(&mut self.frame);
                 if st.boosts() {
@@ -1893,6 +1909,9 @@ fn run(
                     fade_in = f.start(crossfade);
                     log::debug!("audio: crossfade into generation {generation} over {fade_in} ms, {lead:?} of silence skipped");
                 }
+                if fade_in == 0 {
+                    status.reverb.reset();
+                }
                 fade_out = Arc::new(AtomicU32::new(0));
                 norm = Arc::new(AtomicU32::new(gain.to_bits()));
                 song_ms = Arc::new(AtomicU64::new(0));
@@ -2019,6 +2038,7 @@ fn run(
                 if casting {
                     output.flush();
                 }
+                status.reverb.reset();
                 let heard = output.pulled();
                 put_in(&mut player, &output.mixer, &mut fading, &mut fade_out, &norm, &status, song, heard);
                 // Paused, nothing else tells the UI (and the system media controls) where it is now.
@@ -2155,6 +2175,7 @@ fn run(
                     clear(&mut player, &output);
                     fading.clear();
                 }
+                status.reverb.reset();
                 current = 0;
                 prepared_seek = Prepared::default();
                 // Also stops a seek still waiting on this download.
@@ -2327,6 +2348,9 @@ fn run(
                 }
                 let v = bar_gain(&status, &output, v) * sleep_vol;
                 player.set_volume(v);
+                if v == 0.0 {
+                    status.reverb.reset();
+                }
                 norm.store(norm_gain(&status, shared.as_deref()).to_bits(), Ordering::Relaxed);
                 // The level may be what changed.
                 if shared.is_some() {
@@ -3169,8 +3193,7 @@ mod tests {
         let (mixer, source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
         mixer.add(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), samples.clone()));
         let slot = Arc::new(std::sync::Mutex::new(None));
-        let (eq, stereo, limiter) = (eq::Eq::new(status.eq.clone(), 48_000, 2), Some(stereo::Stereo::new(status.stereo.clone(), 48_000)), limiter::Limiter::new(status.limit.clone(), 48_000, 2));
-        let bridge = Bridge { inner: Some(source), slot: slot.clone(), frame: vec![0.0; 2], at: 0, eq, stereo, limiter };
+        let bridge = Bridge::new(source, slot.clone(), &status, true);
         let (mut eq, mut limiter) = (eq::Eq::new(status.eq.clone(), 48_000, 2), limiter::Limiter::new(status.limit.clone(), 48_000, 2));
         let want = samples.iter().enumerate().map(|(n, s)| limiter.process(eq.process(*s, n % 2), n % 2));
         assert!(bridge.take(samples.len()).map(f32::to_bits).eq(want.map(f32::to_bits)));
